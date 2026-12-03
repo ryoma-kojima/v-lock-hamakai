@@ -1,11 +1,8 @@
 <!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex, nofollow">
-  <title>動画を再生する</title>
-  <style>
+<html lang="ja"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>ハマ会 動画</title>
+<style>
     :root {
       --bg: #0f1115;
       --card: #1a1d24;
@@ -165,184 +162,66 @@
     }
     .notice.visible { display: block; }
   
-    .parts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
-    .parts button{height:38px;padding:0 12px;background:#2a3344;color:var(--text);font-weight:600;font-size:.85rem}
-    .parts button.on{background:var(--accent);color:#07111f}
-    .dlparts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-    .dlparts button{height:34px;padding:0 10px;background:#232a37;color:var(--text);font-weight:500;font-size:.8rem}
-    h2{font-size:.95rem;margin:18px 0 0;color:var(--muted);font-weight:600}
-  </style>
-</head>
-<body>
-  <main class="wrap">
-    <section class="card">
-      <h1>動画を再生する</h1>
-      <p class="lead">パスワードを入力すると、このブラウザ上で復号して再生します。動画ファイルは暗号化された状態で配信されます。</p>
-      <form id="gate" autocomplete="off">
-        <input id="password" type="password" name="password" placeholder="パスワード" required>
-        <button type="submit" id="submit">再生する</button>
-      </form>
-      <p class="status" id="status" aria-live="polite"></p>
-      <div class="bar" id="bar"><span id="barFill"></span></div>
-      <div class="player" id="player">
-        <video id="video" controls playsinline></video>
-        <div class="parts" id="parts"></div>
-        <h2>ダウンロード（編集用）</h2>
-        <div class="actions">
-          <button type="button" id="dlAll">全パートを順にダウンロード</button>
-          <button type="button" id="shareBtn" class="secondary" hidden>このパートを共有して保存</button>
-        </div>
-        <div class="dlparts" id="dlparts"></div>
-        <p class="note" id="downloadNote">動画は約10分ごとの複数パートに分かれています（hamakai_1202_part01.mp4 など）。順番に再生され、全パートをダウンロードして順につなげると全編になります。画質は 1280x800 に軽量化しています。複数ファイルの保存を確認された場合は「許可」を選んでください。</p>
-        <p class="notice" id="inAppNotice">LINE やアプリ内ブラウザでは保存できないことがあります。その場合は右上の「…」などから「Safari で開く」または「ブラウザで開く」（Android は Chrome）を選び、このページを開き直してからダウンロードしてください。</p>
-      </div>
-    </section>
-  </main>
-  <script>
-    const N_PARTS = 11;
-    const MAGIC = "VSH1";
-    const NAME = (i) => "hamakai_1202_part" + String(i).padStart(2, "0") + ".mp4";
-    const URL_OF = (i) => "./p/p" + String(i).padStart(2, "0") + ".enc";
-
-    const $ = (id) => document.getElementById(id);
-    const form = $("gate"), passwordInput = $("password"), submitBtn = $("submit"), statusEl = $("status");
-    const bar = $("bar"), barFill = $("barFill"), player = $("player"), video = $("video");
-    const shareBtn = $("shareBtn"), inAppNotice = $("inAppNotice"), partsEl = $("parts"), dlparts = $("dlparts"), dlAll = $("dlAll");
-
-    let password = "";
-    let current = 0;
-    let curUrl = null, curFile = null;
-    let prefetch = null; // {i, promise}
-
-    function isInAppBrowser() {
-      return /Line\/|FBAN|FBAV|Instagram|Twitter|FB_IAB|MicroMessenger|TikTok|musical_ly/i.test(navigator.userAgent || "");
-    }
-    function setStatus(t, err) { statusEl.textContent = t; statusEl.classList.toggle("error", !!err); }
-
-    function parseHeader(buffer) {
-      const view = new DataView(buffer), bytes = new Uint8Array(buffer);
-      if (new TextDecoder().decode(bytes.slice(0, 4)) !== MAGIC) throw new Error("bad-format");
-      if (bytes[4] !== 1) throw new Error("bad-version");
-      return { salt: bytes.slice(5, 21), iv: bytes.slice(21, 33), iterations: view.getUint32(33), ciphertext: bytes.subarray(37) };
-    }
-    async function deriveKey(pw, salt, iterations) {
-      const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
-      return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, material, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
-    }
-    async function fetchEncrypted(url, onProgress) {
-      const res = await fetch(url, { cache: "force-cache" });
-      if (!res.ok) throw new Error("fetch-failed");
-      const total = Number(res.headers.get("content-length")) || 0;
-      if (!res.body || !res.body.getReader) { const b = await res.arrayBuffer(); onProgress && onProgress(1); return b; }
-      const reader = res.body.getReader(); const chunks = []; let received = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value); received += value.byteLength;
-        if (total && onProgress) onProgress(received / total);
-      }
-      const out = new Uint8Array(received); let off = 0;
-      for (const c of chunks) { out.set(c, off); off += c.byteLength; }
-      onProgress && onProgress(1);
-      return out.buffer;
-    }
-    // returns Blob (video/mp4) for part i
-    async function loadPart(i, pw, onProgress) {
-      const buf = await fetchEncrypted(URL_OF(i), onProgress);
-      const { salt, iv, iterations, ciphertext } = parseHeader(buf);
-      const key = await deriveKey(pw, salt, iterations);
-      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
-      return new Blob([plain], { type: "video/mp4" });
-    }
-    function startPrefetch(i) {
-      if (i > N_PARTS) { prefetch = null; return; }
-      if (prefetch && prefetch.i === i) return;
-      const p = loadPart(i, password).catch(() => null);
-      prefetch = { i, promise: p };
-    }
-    function renderParts() {
-      [...partsEl.children].forEach((b, k) => b.classList.toggle("on", k + 1 === current));
-    }
-    async function play(i, autoplay) {
-      current = i; renderParts();
-      let blob;
-      if (prefetch && prefetch.i === i) { setStatus("パート " + i + " を準備しています…"); blob = await prefetch.promise; prefetch = null; }
-      if (!blob) {
-        bar.style.display = "block"; barFill.style.width = "0%";
-        setStatus("パート " + i + " を読み込んでいます…");
-        blob = await loadPart(i, password, (r) => { barFill.style.width = Math.round(r * 100) + "%"; });
-        bar.style.display = "none";
-      }
-      if (curUrl) URL.revokeObjectURL(curUrl);
-      curFile = new File([blob], NAME(i), { type: "video/mp4" });
-      curUrl = URL.createObjectURL(curFile);
-      video.src = curUrl;
-      setStatus("パート " + i + " / " + N_PARTS + " を再生できます。");
-      if (navigator.canShare && navigator.canShare({ files: [curFile] })) shareBtn.hidden = false;
-      if (autoplay) { const p = video.play(); if (p && p.catch) p.catch(() => {}); }
-      startPrefetch(i + 1);
-    }
-    video.addEventListener("ended", () => { if (current < N_PARTS) play(current + 1, true).catch(() => setStatus("次のパートを読み込めませんでした。", true)); });
-
-    function saveBlob(blob, name) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = name; a.rel = "noopener"; a.style.display = "none";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    }
-    async function downloadPart(i) {
-      try {
-        if (i === current && curFile) saveBlob(curFile, NAME(i));
-        else { setStatus("パート " + i + " を準備しています…"); const b = await loadPart(i, password); saveBlob(b, NAME(i)); setStatus("パート " + i + " を保存しました。"); }
-      } catch (e) {
-        inAppNotice.classList.add("visible");
-        setStatus("このブラウザでは保存できないことがあります。Safari または Chrome で開き直してください。", true);
-      }
-    }
-    dlAll.addEventListener("click", async () => {
-      dlAll.disabled = true;
-      for (let i = 1; i <= N_PARTS; i++) { await downloadPart(i); await new Promise((r) => setTimeout(r, 1500)); }
-      setStatus("全パートの保存を開始しました。");
-      dlAll.disabled = false;
-    });
-    shareBtn.addEventListener("click", async () => {
-      if (!curFile || !navigator.share) return;
-      try { await navigator.share({ files: [curFile], title: curFile.name }); }
-      catch (e) { if (!(e && e.name === "AbortError")) saveBlob(curFile, curFile.name); }
-    });
-
-    function buildButtons() {
-      partsEl.innerHTML = ""; dlparts.innerHTML = "";
-      for (let i = 1; i <= N_PARTS; i++) {
-        const b = document.createElement("button"); b.type = "button"; b.textContent = "パート " + i;
-        b.addEventListener("click", () => play(i, true).catch(() => setStatus("読み込めませんでした。", true)));
-        partsEl.appendChild(b);
-        const d = document.createElement("button"); d.type = "button"; d.textContent = "↓ " + i;
-        d.title = NAME(i); d.addEventListener("click", () => downloadPart(i));
-        dlparts.appendChild(d);
-      }
-    }
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const pw = passwordInput.value;
-      if (!pw) return;
-      submitBtn.disabled = true; player.style.display = "none";
-      if (curUrl) { URL.revokeObjectURL(curUrl); curUrl = null; }
-      video.removeAttribute("src"); video.load(); shareBtn.hidden = true;
-      password = pw; prefetch = null;
-      try {
-        buildButtons();
-        player.style.display = "block";
-        if (isInAppBrowser()) inAppNotice.classList.add("visible");
-        await play(1, true);
-      } catch (err) {
-        player.style.display = "none"; bar.style.display = "none";
-        password = "";
-        setStatus("パスワードが違うか、読み込みに失敗しました。", true);
-      } finally { submitBtn.disabled = false; }
-    });
-  </script>
-</body>
-</html>
+    .tabs{display:flex;gap:8px;margin:14px 0 12px}
+    .tabs button{flex:1;height:44px;background:#2a3344;color:var(--text)}
+    .tabs button.on{background:var(--accent);color:#07111f}
+    .frame{position:relative;width:100%;aspect-ratio:16/10;background:#000;border-radius:12px;overflow:hidden}
+    .frame.yt{aspect-ratio:16/9}
+    .frame video,.frame iframe{position:absolute;inset:0;width:100%;height:100%;max-height:none;border:0;border-radius:0}
+    .actions a.btn.secondary{background:#2a3344;color:var(--text)}
+    #tr{display:none;margin-top:14px;border:1px solid var(--line);border-radius:12px;background:#11141a;max-height:55vh;overflow:auto;-webkit-overflow-scrolling:touch}
+    #tr.open{display:block}
+    .ln{display:flex;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:.9rem;line-height:1.55;cursor:pointer}
+    .ln:hover{background:#1a1d24}
+    .ln time{color:var(--accent);font-variant-numeric:tabular-nums;flex:0 0 auto}
+    @media(max-width:520px){.actions button,.actions a.btn{flex:1 1 100%;justify-content:center}}
+</style></head>
+<body><main class="wrap"><section class="card">
+<h1>ハマ会 動画</h1>
+<div class="tabs"><button type="button" id="tabN" class="on">通常版</button><button type="button" id="tabY">YouTube版</button></div>
+<div class="frame" id="frame"><video id="video" controls playsinline preload="metadata"></video></div>
+<div class="actions">
+<a class="btn" id="dl" href="https://github.com/ryoma-kojima/v-lock-hamakai/releases/download/v1/hamakai_1202.mp4" download="hamakai_1202.mp4">MP4でダウンロード</a>
+<button type="button" id="trBtn" class="secondary">文字起こし</button>
+<a class="btn secondary" id="txt" href="./transcript.txt" download="hamakai_1202_transcript.txt">文字起こしを.txtで保存</a>
+</div>
+<p class="note">MP4ダウンロードは元の画質（2560x1600・約826MB）の1ファイルです。画面で見る動画は軽量版（1280x800）です。LINEなどアプリ内ブラウザでは保存できないことがあります。その場合は右上の「…」から「Safariで開く」（Androidはブラウザで開く）を選んでください。</p>
+<div id="tr" aria-live="polite"></div>
+</section></main>
+<script src="./hls.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const video=$("video"),frame=$("frame"),tr=$("tr");
+let hls=null,yt=null;
+function initVideo(){
+  const src="./hls/index.m3u8";
+  if(window.Hls&&Hls.isSupported()){hls=new Hls({maxBufferLength:60});hls.loadSource(src);hls.attachMedia(video);}
+  else if(video.canPlayType("application/vnd.apple.mpegurl")){video.src=src;}
+}
+function showN(){
+  $("tabN").classList.add("on");$("tabY").classList.remove("on");
+  if(yt){yt.remove();yt=null;}
+  frame.classList.remove("yt");video.style.display="";
+}
+function showY(){
+  $("tabY").classList.add("on");$("tabN").classList.remove("on");
+  video.pause();video.style.display="none";frame.classList.add("yt");
+  if(!yt){yt=document.createElement("iframe");yt.src="https://www.youtube.com/embed/DUolL3DUn1w";
+    yt.allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";yt.allowFullscreen=true;frame.appendChild(yt);}
+}
+$("tabN").onclick=showN;$("tabY").onclick=showY;
+const fmt=s=>{s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+":":"")+String(m).padStart(h?2:1,"0")+":"+String(x).padStart(2,"0")};
+let loaded=false;
+async function loadTr(){
+  if(loaded)return;tr.textContent="読み込み中…";
+  const t=await (await fetch("./transcript.srt")).text();
+  const blocks=t.replace(/\r/g,"").trim().split(/\n\n+/);tr.textContent="";let n=0;
+  for(const b of blocks){const l=b.split("\n");const m=(l[1]||"").match(/(\d+):(\d+):(\d+)[,.](\d+)/);if(!m)continue;
+    const sec=+m[1]*3600+ +m[2]*60+ +m[3];const d=document.createElement("div");d.className="ln";
+    const ti=document.createElement("time");ti.textContent=fmt(sec);const sp=document.createElement("span");sp.textContent=l.slice(2).join(" ");
+    d.append(ti,sp);d.onclick=()=>{showN();video.currentTime=sec;video.play().catch(()=>{});window.scrollTo({top:0,behavior:"smooth"})};tr.appendChild(d);n++;}
+  tr.dataset.count=n;loaded=true;
+}
+$("trBtn").onclick=async()=>{tr.classList.toggle("open");if(tr.classList.contains("open"))await loadTr();};
+initVideo();
+</script></body></html>
